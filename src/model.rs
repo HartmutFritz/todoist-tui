@@ -82,7 +82,7 @@ impl Due {
 
     pub(crate) fn list_display_on(&self, today: NaiveDate) -> Option<String> {
         let value = self.display()?;
-        if value.trim().eq_ignore_ascii_case("tod") || value.trim().eq_ignore_ascii_case("today") {
+        if reads_as_today(value) {
             return Some("Tod".to_owned());
         }
         let Some(date) = self.concrete_date() else {
@@ -106,6 +106,16 @@ impl Due {
             formatted.push_str(time);
         }
         Some(formatted)
+    }
+
+    /// Whether the task is due today or already overdue, which the interface
+    /// highlights differently from a future date. A `tod` expression Todoist
+    /// has not parsed yet counts as today, matching how it is displayed.
+    pub(crate) fn is_due_by(&self, today: NaiveDate) -> bool {
+        match self.concrete_date() {
+            Some(date) => date <= today,
+            None => self.display().is_some_and(reads_as_today),
+        }
     }
 
     pub(crate) fn concrete_date(&self) -> Option<NaiveDate> {
@@ -160,6 +170,12 @@ impl Due {
             })
             .cloned();
     }
+}
+
+/// Whether a pending natural-language due expression means today.
+fn reads_as_today(value: &str) -> bool {
+    let value = value.trim();
+    value.eq_ignore_ascii_case("tod") || value.eq_ignore_ascii_case("today")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

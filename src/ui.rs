@@ -449,17 +449,18 @@ fn task_layout(
         let priority = priority_color.map(|color| (format!("  {priority_label}"), color));
         let due = (!group_by_date)
             .then(|| {
-                task.due
-                    .as_ref()
-                    .and_then(|due| due.list_display_on(today))
-                    .map(|due| {
-                        let color = if due == "Tod" || due.starts_with("Tod ") {
+                task.due.as_ref().and_then(|due| {
+                    due.list_display_on(today).map(|label| {
+                        // Today and overdue both need action now; a future date
+                        // does not.
+                        let color = if due.is_due_by(today) {
                             RED_BRIGHT
                         } else {
                             SYNC_ORANGE
                         };
-                        (format!("  {due}"), color)
+                        (format!("  {label}"), color)
                     })
+                })
             })
             .flatten();
         let assignee = task.assignee.as_ref().map(|name| format!("  @{name}"));
@@ -1985,25 +1986,51 @@ mod tests {
     }
 
     #[test]
-    fn task_due_dates_are_orange_except_for_today() {
+    fn due_dates_are_red_when_due_or_overdue_and_orange_in_the_future() {
         let today = Local::now().date_naive();
-        let mut today_task = task("Today", &[]);
-        today_task.due = Some(crate::model::Due {
-            date: Some(today.format("%F").to_string()),
+        let dated = |name: &'static str, days: i64| {
+            let mut item = task(name, &[]);
+            item.due = Some(crate::model::Due {
+                date: Some(
+                    (today + chrono::Duration::days(days))
+                        .format("%F")
+                        .to_string(),
+                ),
+                ..crate::model::Due::default()
+            });
+            item
+        };
+        let mut pending_today = task("Pending", &[]);
+        pending_today.due = Some(crate::model::Due {
+            string: Some("tod".into()),
             ..crate::model::Due::default()
         });
-        let mut tomorrow_task = task("Tomorrow", &[]);
-        tomorrow_task.due = Some(crate::model::Due {
-            date: Some((today + chrono::Duration::days(1)).format("%F").to_string()),
-            ..crate::model::Due::default()
-        });
-        let tasks = [today_task, tomorrow_task];
+        let tasks = [
+            dated("Overdue", -3),
+            dated("Today", 0),
+            pending_today,
+            dated("Tomorrow", 1),
+            dated("Far", 30),
+        ];
 
         let (lines, _) = task_lines(&tasks, None, true, false, false, false, 80);
 
-        assert_eq!(lines[0].spans[2].content.as_ref(), "  Tod");
-        assert_eq!(lines[0].spans[2].style.fg, Some(RED_BRIGHT));
-        assert_eq!(lines[1].spans[2].style.fg, Some(SYNC_ORANGE));
+        assert_eq!(lines[1].spans[2].content.as_ref(), "  Tod");
+        assert_eq!(lines[2].spans[2].content.as_ref(), "  Tod");
+        let colors = lines
+            .iter()
+            .map(|line| line.spans[2].style.fg)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            colors,
+            [
+                Some(RED_BRIGHT),
+                Some(RED_BRIGHT),
+                Some(RED_BRIGHT),
+                Some(SYNC_ORANGE),
+                Some(SYNC_ORANGE),
+            ]
+        );
     }
 
     #[test]
