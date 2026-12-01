@@ -18,8 +18,8 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     app::{
-        App, FilterPickerItem, Focus, LabelPickerItem, OutboxView, Overlay, PickerMode,
-        ProjectPickerItem, ProjectPickerPurpose, ProjectSearch, SyncStatus, TaskPickerItem,
+        App, FilterPickerItem, Focus, FuzzySearch, LabelPickerItem, OutboxView, Overlay,
+        PickerMode, ProjectPickerItem, ProjectPickerPurpose, SyncStatus, TaskPickerItem,
         prefix_matches,
     },
     editor::EditorCellStyle,
@@ -780,7 +780,8 @@ fn draw_overlay(frame: &mut Frame<'_>, app: &mut App) {
             cursor,
             mode,
             tasks,
-        }) => draw_task_picker(frame, query, *cursor, *mode, tasks),
+            search,
+        }) => draw_task_picker(frame, query, *cursor, *mode, tasks, search),
         Some(Overlay::FilterPicker {
             query,
             cursor,
@@ -1063,7 +1064,7 @@ fn draw_help(frame: &mut Frame<'_>, keys: &KeyBindings, config_path: &str, scrol
         ),
         (show(Action::Confirm), "enter tasks or show task details"),
         (show(Action::SearchProjects), "fuzzy search all projects"),
-        (show(Action::SearchTasks), "search all cached tasks"),
+        (show(Action::SearchTasks), "fuzzy search all active tasks"),
         (show(Action::SearchFilters), "search all cached filters"),
         (show(Action::AddFilter), "add a personal filter in Neovim"),
         (
@@ -1423,18 +1424,19 @@ fn draw_task_picker(
     cursor: usize,
     mode: PickerMode,
     tasks: &[TaskPickerItem],
+    search: &mut FuzzySearch,
 ) {
     let picker = Picker {
         area: centered(frame.area(), 72, 20, 94, 76),
         title: match mode {
-            PickerMode::Filtering => " Search tasks — type prefix; Esc selects ",
+            PickerMode::Filtering => " Search tasks — fuzzy search; Esc selects ",
             PickerMode::Selecting => " Search tasks — j/k select; Esc cancels ",
         }
         .into(),
         query,
         mode,
         cursor,
-        matches: &prefix_matches(tasks, query),
+        matches: search.matches(tasks, query),
         empty_notice: "No matching tasks",
     };
     draw_picker(frame, picker, tasks, |item, is_selected, content_width| {
@@ -1447,16 +1449,11 @@ fn draw_task_picker(
             String::new()
         };
         let title_width = content_width.saturating_sub(UnicodeWidthStr::width(suffix.as_str()));
-        let task_style = if item.task.checked {
-            row_style.fg(MUTED).add_modifier(Modifier::CROSSED_OUT)
-        } else {
-            row_style
-        };
         Line::from(vec![
             Span::styled(if is_selected { "▸ " } else { "  " }, row_style),
             Span::styled(
                 complete_words_within(&item.task.content, title_width),
-                task_style,
+                row_style,
             ),
             Span::styled(suffix, row_style.fg(MUTED)),
         ])
@@ -1542,7 +1539,7 @@ fn draw_project_picker(
     cursor: usize,
     mode: PickerMode,
     projects: &[ProjectPickerItem],
-    search: &mut ProjectSearch,
+    search: &mut FuzzySearch,
     keys: &KeyBindings,
 ) {
     let assigning = matches!(purpose, ProjectPickerPurpose::AssignTask { .. });

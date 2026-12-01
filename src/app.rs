@@ -92,13 +92,14 @@ pub enum Overlay {
         cursor: usize,
         mode: PickerMode,
         projects: Vec<ProjectPickerItem>,
-        search: ProjectSearch,
+        search: FuzzySearch,
     },
     TaskPicker {
         query: String,
         cursor: usize,
         mode: PickerMode,
         tasks: Vec<TaskPickerItem>,
+        search: FuzzySearch,
     },
     FilterPicker {
         query: String,
@@ -145,25 +146,30 @@ pub struct ProjectPickerItem {
     pub name: String,
 }
 
-/// One matcher allocation and one ranked result set per project-picker query.
-/// Candidate names are an immutable local snapshot for the lifetime of a picker.
+/// A picker entry matched by ranked fuzzy search over its displayed name.
+pub trait FuzzySearchable {
+    fn fuzzy_name(&self) -> &str;
+}
+
+/// One matcher allocation and one ranked result set per picker query. Candidate
+/// names are an immutable local snapshot for the lifetime of a picker.
 #[derive(Default)]
-pub struct ProjectSearch {
+pub struct FuzzySearch {
     matcher: Matcher,
     names: Option<Vec<(Utf32String, String)>>,
     query: Option<String>,
     matches: Vec<usize>,
 }
 
-impl ProjectSearch {
-    pub fn matches(&mut self, projects: &[ProjectPickerItem], query: &str) -> &[usize] {
+impl FuzzySearch {
+    pub fn matches<T: FuzzySearchable>(&mut self, items: &[T], query: &str) -> &[usize] {
         let query = query.trim();
         if self.query.as_deref() != Some(query) {
             self.matches = if query.is_empty() {
-                (0..projects.len()).collect()
+                (0..items.len()).collect()
             } else {
-                // Literal fuzzy terms: punctuation in actual project names is
-                // searchable rather than being interpreted as shell operators.
+                // Literal fuzzy terms: punctuation in actual names is searchable
+                // rather than being interpreted as shell operators.
                 let pattern = Pattern::new(
                     query,
                     CaseMatching::Ignore,
@@ -174,18 +180,17 @@ impl ProjectSearch {
                     .trim_start_matches(|character: char| !character.is_alphanumeric())
                     .to_lowercase();
                 let names = self.names.get_or_insert_with(|| {
-                    projects
+                    items
                         .iter()
-                        .map(|project| {
+                        .map(|item| {
+                            let name = item.fuzzy_name();
                             (
-                                Utf32String::from(project.name.as_str()),
-                                project
-                                    .name
-                                    .trim_start_matches(|character: char| {
-                                        !character.is_alphanumeric()
-                                    })
-                                    .trim_end()
-                                    .to_lowercase(),
+                                Utf32String::from(name),
+                                name.trim_start_matches(|character: char| {
+                                    !character.is_alphanumeric()
+                                })
+                                .trim_end()
+                                .to_lowercase(),
                             )
                         })
                         .collect()
@@ -228,7 +233,6 @@ pub struct LabelPickerItem {
 pub struct TaskPickerItem {
     pub task: Task,
     pub project_name: String,
-    search_name: String,
 }
 
 #[derive(Debug, Clone)]
@@ -237,13 +241,19 @@ pub struct FilterPickerItem {
     search_name: String,
 }
 
-impl PrefixSearchable for LabelPickerItem {
-    fn search_name(&self) -> &str {
-        &self.search_name
+impl FuzzySearchable for ProjectPickerItem {
+    fn fuzzy_name(&self) -> &str {
+        &self.name
     }
 }
 
-impl PrefixSearchable for TaskPickerItem {
+impl FuzzySearchable for TaskPickerItem {
+    fn fuzzy_name(&self) -> &str {
+        &self.task.content
+    }
+}
+
+impl PrefixSearchable for LabelPickerItem {
     fn search_name(&self) -> &str {
         &self.search_name
     }
@@ -993,6 +1003,7 @@ impl App {
                 cursor,
                 mode,
                 tasks,
+                search,
             }) => {
                 if self.keybindings.matches(Action::Cancel, key) {
                     if mode.cancel() {
@@ -1000,17 +1011,17 @@ impl App {
                         self.status = "Task search cancelled".into();
                     }
                 } else if self.keybindings.matches(Action::Confirm, key) {
-                    let matches = prefix_matches(tasks, query);
+                    let matches = search.matches(tasks, query);
                     if let Some(task) =
-                        highlighted(tasks, &matches, *cursor).map(|item| item.task.clone())
+                        highlighted(tasks, matches, *cursor).map(|item| item.task.clone())
                     {
                         self.overlay = Some(Overlay::Details { task, scroll: 0 });
                     } else {
-                        self.status = "No task matches that prefix".into();
+                        self.status = "No task matches that search".into();
                     }
                 } else if *mode == PickerMode::Selecting {
                     move_picker_cursor(&self.keybindings, key, cursor, || {
-                        prefix_matches(tasks, query).len()
+                        search.matches(tasks, query).len()
                     });
                 } else {
                     edit_picker_query(key, query, cursor);
@@ -1538,11 +1549,7 @@ impl App {
             .store
             .tasks_for_search()?
             .into_iter()
-            .map(|(task, project_name)| TaskPickerItem {
-                search_name: task.content.to_lowercase(),
-                task,
-                project_name,
-            })
+            .map(|(task, project_name)| TaskPickerItem { task, project_name })
             .collect::<Vec<_>>();
         if tasks.is_empty() {
             self.status = "No tasks are available to search".into();
@@ -1553,6 +1560,7 @@ impl App {
             cursor: 0,
             mode: PickerMode::Filtering,
             tasks,
+            search: FuzzySearch::default(),
         });
         Ok(())
     }
@@ -1577,7 +1585,7 @@ impl App {
             cursor: 0,
             mode: PickerMode::Filtering,
             projects,
-            search: ProjectSearch::default(),
+            search: FuzzySearch::default(),
         });
         Ok(())
     }
@@ -1754,7 +1762,7 @@ impl App {
             cursor,
             mode: PickerMode::Filtering,
             projects,
-            search: ProjectSearch::default(),
+            search: FuzzySearch::default(),
         });
         Ok(())
     }
@@ -2078,7 +2086,7 @@ impl App {
             cursor: 0,
             mode: PickerMode::Filtering,
             projects,
-            search: ProjectSearch::default(),
+            search: FuzzySearch::default(),
         });
         Ok(())
     }
@@ -3609,7 +3617,7 @@ fn unique_nav_match(mut indices: impl Iterator<Item = usize>) -> NavSearchMatch 
 
 #[cfg(test)]
 fn filtered_project_indices(projects: &[ProjectPickerItem], query: &str) -> Vec<usize> {
-    ProjectSearch::default().matches(projects, query).to_vec()
+    FuzzySearch::default().matches(projects, query).to_vec()
 }
 
 /// The entry a picker highlights, clamped the way its renderer clamps it.
@@ -3968,6 +3976,44 @@ mod tests {
         app.handle_key(KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE))
             .unwrap();
         assert!(matches!(app.overlay, Some(Overlay::Editor(_))));
+    }
+
+    #[test]
+    fn task_search_matches_fuzzily_and_omits_completed_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("todoist-tui.db")).unwrap();
+        let inbox = store.projects().unwrap().remove(0);
+        store.add_task("Alpha task", &inbox).unwrap();
+        let expected_id = store.add_task("Buy milk at the shop", &inbox).unwrap();
+        let completed_id = store.add_task("Milk receipt archive", &inbox).unwrap();
+        store.set_task_completed(&completed_id, true).unwrap();
+        let sync = SyncManager::new(store.clone(), None).unwrap();
+        let mut app = App::new(
+            store,
+            sync,
+            KeyBindings::defaults(),
+            dir.path().join("config.toml"),
+        )
+        .unwrap();
+
+        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE))
+            .unwrap();
+        let Some(Overlay::TaskPicker { tasks, .. }) = app.overlay.as_ref() else {
+            panic!("task search did not open");
+        };
+        assert!(tasks.iter().all(|item| item.task.id != completed_id));
+        // Terms match with gaps and in any order, which a prefix search cannot.
+        for character in "shp mlk".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+
+        assert!(matches!(
+            app.overlay.as_ref(),
+            Some(Overlay::Details { task, .. }) if task.id == expected_id
+        ));
     }
 
     #[test]
@@ -6787,7 +6833,7 @@ mod tests {
                 name: name.into(),
             })
             .collect::<Vec<_>>();
-        let mut search = ProjectSearch::default();
+        let mut search = FuzzySearch::default();
         let ranked = search.matches(&projects, "work").to_vec();
         assert_eq!(&ranked[..2], &[2, 3]);
         assert!(
@@ -6803,11 +6849,7 @@ mod tests {
             id: "new".into(),
             name: "Different".into(),
         }];
-        assert!(
-            ProjectSearch::default()
-                .matches(&changed, "work")
-                .is_empty()
-        );
+        assert!(FuzzySearch::default().matches(&changed, "work").is_empty());
     }
 
     #[test]
@@ -7013,7 +7055,7 @@ mod tests {
                 name: format!("#💼 Team project {index} reports"),
             })
             .collect::<Vec<_>>();
-        let mut search = ProjectSearch::default();
+        let mut search = FuzzySearch::default();
         let started = Instant::now();
         for _ in 0..20 {
             for query in ["tm prj", "rpt 42", "PROJECT", "tm rpt 9"] {

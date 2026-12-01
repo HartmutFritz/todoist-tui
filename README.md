@@ -108,7 +108,7 @@ below mean Shift+letter.
 | Enter | Enter tasks, open task details, or confirm a picker |
 | `gg` / `G` | First / last item |
 | `g` + at least two characters | Jump to a uniquely matching project or favorite filter |
-| `p` / `f` / `F` | Search projects / cached tasks / filters |
+| `p` / `f` / `F` | Search projects / active tasks / filters |
 | `a` / `q` | Add a task at the top / bottom in Todoist order |
 | `c` | Add a subtask |
 | `e` | Edit a task, or a filter from its details |
@@ -133,10 +133,11 @@ below mean Shift+letter.
 | `S` | Inspect queued and rejected synchronization operations |
 | `Q` | Quit |
 
-Project (`p`, `v`) and assignee (`+`) pickers use built-in, case-insensitive fuzzy matching: `wk`
-finds `#💼 Work`, and `prj rpt` finds “Project reports.” Best matches appear first;
-spaces separate search terms. Project search includes hidden projects. Other
-pickers use name prefixes; task search includes cached completed tasks.
+Project (`p`, `v`), task (`f`), and assignee (`+`) pickers use built-in,
+case-insensitive fuzzy matching: `wk` finds `#💼 Work`, and `prj rpt` finds
+“Project reports.” Best matches appear first; spaces separate search terms.
+Project search includes hidden projects. Task search covers active tasks only.
+Filter and label pickers use name prefixes.
 Type a search and press Enter, or press Esc once to select results with `j`/`k`.
 A second Esc cancels.
 

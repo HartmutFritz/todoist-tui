@@ -724,8 +724,8 @@ impl Store {
         let sql = format!(
             "SELECT {TASK_COLUMNS_T},COALESCE(p.name,'Unknown project')
              FROM tasks t LEFT JOIN projects p ON p.id=t.project_id AND p.deleted=0
-             WHERE t.deleted=0
-             ORDER BY t.checked,lower(t.content),t.child_order,t.id"
+             WHERE t.deleted=0 AND t.checked=0
+             ORDER BY lower(t.content),t.child_order,t.id"
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| Ok((row_to_task(row)?, row.get(13)?)))?;
@@ -6185,7 +6185,7 @@ mod tests {
     }
 
     #[test]
-    fn global_task_search_source_includes_active_and_completed_tasks() {
+    fn global_task_search_source_lists_active_tasks_without_completed_ones() {
         let store = store();
         let inbox = store.projects().unwrap().remove(0);
         let active_id = store.add_task("Active task", &inbox).unwrap();
@@ -6196,9 +6196,7 @@ mod tests {
         assert!(tasks.iter().any(|(task, project)| {
             task.id == active_id && !task.checked && project == "Inbox"
         }));
-        assert!(tasks.iter().any(|(task, project)| {
-            task.id == completed_id && task.checked && project == "Inbox"
-        }));
+        assert!(!tasks.iter().any(|(task, _)| task.id == completed_id));
     }
 
     #[test]
