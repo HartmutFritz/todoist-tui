@@ -1376,6 +1376,7 @@ impl App {
             self.group_tasks_by_label && !group_by_date,
             sort_alphabetically,
             group_by_date,
+            &self.store.label_order()?,
         );
         if !self.marked_tasks.is_empty() {
             let same_view = match (&self.rendered_nav, &nav) {
@@ -2191,7 +2192,13 @@ impl App {
         let nav = NavId::Project(task.project_id.clone());
         let sorted = self.alphabetical_sort.get(&nav).copied().unwrap_or(false);
         let mut tasks = self.store.tasks_for_view(&nav, true)?;
-        order_tasks(&mut tasks, self.group_tasks_by_label, sorted, false);
+        order_tasks(
+            &mut tasks,
+            self.group_tasks_by_label,
+            sorted,
+            false,
+            &self.store.label_order()?,
+        );
         Ok((Cow::Owned(tasks), sorted, false))
     }
 
@@ -3726,11 +3733,15 @@ fn parse_project_editor(text: &str) -> std::result::Result<String, String> {
     Ok(name.to_owned())
 }
 
+/// Arranges a view's tasks: label or date groups first, then each root's
+/// position, keeping every subtree attached to its parent. Label groups follow
+/// Todoist's label order, so alphabetical sorting only reaches task titles.
 fn order_tasks(
     tasks: &mut Vec<Task>,
     group_by_label: bool,
     alphabetically: bool,
     group_by_date: bool,
+    label_order: &HashMap<String, usize>,
 ) {
     let original = std::mem::take(tasks);
     let ids = original
@@ -3747,7 +3758,11 @@ fn order_tasks(
             (
                 task.id.clone(),
                 (
-                    task.display_group().map(str::to_lowercase),
+                    task.display_group().map(|label| {
+                        let label = label.to_lowercase();
+                        let rank = label_order.get(&label).copied().unwrap_or(usize::MAX);
+                        (rank, label)
+                    }),
                     task.checked,
                     task.content.to_lowercase(),
                     task.due.as_ref().and_then(crate::model::Due::concrete_date),
@@ -3876,6 +3891,15 @@ mod tests {
 
     fn task_ids(tasks: &[Task]) -> Vec<&str> {
         tasks.iter().map(|task| task.id.as_str()).collect()
+    }
+
+    /// Todoist's label order, as `Store::label_order` returns it.
+    fn label_ranks(labels: &[&str]) -> HashMap<String, usize> {
+        labels
+            .iter()
+            .enumerate()
+            .map(|(rank, label)| (label.to_lowercase(), rank))
+            .collect()
     }
 
     #[test]
@@ -4919,23 +4943,26 @@ mod tests {
             task("work-a", "alpha", &["Work"]),
         ];
 
+        // Todoist lists Work before Home, which alphabetical order reverses.
+        let labels = label_ranks(&["Work", "Home"]);
+
         let mut normal = original.clone();
-        order_tasks(&mut normal, false, false, false);
+        order_tasks(&mut normal, false, false, false, &labels);
         assert_eq!(task_ids(&normal), ["z", "work-b", "home-a", "work-a"]);
 
         let mut alphabetical = original.clone();
-        order_tasks(&mut alphabetical, false, true, false);
+        order_tasks(&mut alphabetical, false, true, false, &labels);
         assert_eq!(task_ids(&alphabetical), ["home-a", "work-a", "work-b", "z"]);
 
         let mut grouped = original.clone();
-        order_tasks(&mut grouped, true, false, false);
-        assert_eq!(task_ids(&grouped), ["z", "home-a", "work-b", "work-a"]);
+        order_tasks(&mut grouped, true, false, false, &labels);
+        assert_eq!(task_ids(&grouped), ["z", "work-b", "work-a", "home-a"]);
 
         let mut grouped_alphabetical = original;
-        order_tasks(&mut grouped_alphabetical, true, true, false);
+        order_tasks(&mut grouped_alphabetical, true, true, false, &labels);
         assert_eq!(
             task_ids(&grouped_alphabetical),
-            ["z", "home-a", "work-a", "work-b"]
+            ["z", "work-a", "work-b", "home-a"]
         );
     }
 
@@ -4953,11 +4980,17 @@ mod tests {
         child_a.child_order = 3;
 
         let mut tasks = vec![parent, other, child_z, child_a];
-        order_tasks(&mut tasks, true, true, false);
+        order_tasks(
+            &mut tasks,
+            true,
+            true,
+            false,
+            &label_ranks(&["Travel", "Home"]),
+        );
 
-        assert_eq!(task_ids(&tasks), ["other", "parent", "child-a", "child-z"]);
+        assert_eq!(task_ids(&tasks), ["parent", "child-a", "child-z", "other"]);
+        assert_eq!(tasks[1].parent_id.as_deref(), Some("parent"));
         assert_eq!(tasks[2].parent_id.as_deref(), Some("parent"));
-        assert_eq!(tasks[3].parent_id.as_deref(), Some("parent"));
     }
 
     #[test]
@@ -4977,9 +5010,59 @@ mod tests {
         alpha.due = zulu.due.clone();
         let mut tasks = vec![late, zulu, alpha];
 
-        order_tasks(&mut tasks, false, true, true);
+        order_tasks(&mut tasks, false, true, true, &HashMap::new());
 
         assert_eq!(task_ids(&tasks), ["alpha", "zulu", "late"]);
+    }
+
+    #[test]
+    fn label_groups_keep_todoist_label_order_even_when_sorting_alphabetically() {
+        let original = vec![
+            task("shared", "Shared label", &["Mittens"]),
+            task("alpha", "Zulu title", &["Alpha"]),
+            task("plain", "Unlabelled", &[]),
+            task("zoo", "Alpha title", &["Zoo"]),
+        ];
+        // Todoist lists Zoo before Alpha; Mittens is a shared label it returns
+        // only as a name on a task, so it has no rank.
+        let labels = label_ranks(&["Zoo", "Alpha"]);
+
+        let mut grouped = original.clone();
+        order_tasks(&mut grouped, true, false, false, &labels);
+        assert_eq!(task_ids(&grouped), ["plain", "zoo", "alpha", "shared"]);
+
+        let mut sorted = original;
+        order_tasks(&mut sorted, true, true, false, &labels);
+        assert_eq!(task_ids(&sorted), ["plain", "zoo", "alpha", "shared"]);
+    }
+
+    #[test]
+    fn a_view_groups_labels_in_the_cached_todoist_order() {
+        let (_dir, mut app) = draft_test_app();
+        app.store
+            .merge_remote(
+                &[],
+                &serde_json::from_value::<Vec<crate::model::RemoteTask>>(serde_json::json!([
+                    {"id":"home","project_id":"inbox","content":"Zulu","child_order":0,"labels":["Home"]},
+                    {"id":"work","project_id":"inbox","content":"Alpha","child_order":1,"labels":["Work"]}
+                ]))
+                .unwrap(),
+                &serde_json::from_value::<Vec<crate::model::RemoteLabel>>(serde_json::json!([
+                    {"id":"work-label","name":"Work","item_order":1},
+                    {"id":"home-label","name":"Home","item_order":2}
+                ]))
+                .unwrap(),
+                &[],
+            )
+            .unwrap();
+        app.refresh_nav().unwrap();
+        app.force_tasks().unwrap();
+
+        assert_eq!(task_ids(&app.tasks), ["work", "home"]);
+
+        app.toggle_alphabetical_sort().unwrap();
+        assert!(app.sort_tasks_alphabetically);
+        assert_eq!(task_ids(&app.tasks), ["work", "home"]);
     }
 
     #[test]

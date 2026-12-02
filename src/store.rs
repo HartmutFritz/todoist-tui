@@ -455,6 +455,23 @@ impl Store {
         Ok(labels)
     }
 
+    /// Todoist's label order as a rank per lowercased label name. Label group
+    /// headings follow it. Shared labels, which Todoist returns only as names
+    /// on tasks, have no rank and therefore follow the ordered groups.
+    pub fn label_order(&self) -> Result<HashMap<String, usize>> {
+        let conn = self.connect()?;
+        let mut stmt = conn.prepare(
+            "SELECT name FROM labels WHERE deleted=0 ORDER BY item_order, lower(name), id",
+        )?;
+        let names = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut order = HashMap::new();
+        for name in names {
+            let rank = order.len();
+            order.entry(name?.to_lowercase()).or_insert(rank);
+        }
+        Ok(order)
+    }
+
     pub fn nav_rows(&self, show_hidden: bool) -> Result<Vec<NavRow>> {
         let conn = self.connect()?;
         let projects = projects_from(&conn)?;

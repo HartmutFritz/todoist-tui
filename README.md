@@ -167,7 +167,9 @@ page keeps four rows of context above and below the selection and scrolls only
 when you move past the fifth visible row from either edge.
 
 Tasks are grouped by label by default, and that grouping is remembered between
-runs. `A` sorts alphabetically only in the current project or view; each project,
+runs. Label groups appear in your Todoist label order, and `A` never changes
+it: alphabetical sorting rearranges tasks inside each group only.
+`A` sorts alphabetically only in the current project or view; each project,
 filter, Today, and Upcoming remembers its own choice after restart. Views without
 a saved choice use Todoist order. After upgrading from the old global setting,
 enable `A` separately wherever you want alphabetical order. Subtasks stay with
