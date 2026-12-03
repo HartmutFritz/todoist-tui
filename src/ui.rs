@@ -739,7 +739,11 @@ fn draw_overlay(frame: &mut Frame<'_>, app: &mut App) {
                 scroll,
             );
         }
-        Some(Overlay::Details { task, scroll }) => draw_details(frame, task, scroll),
+        Some(Overlay::Details {
+            task,
+            project,
+            scroll,
+        }) => draw_details(frame, task, project, scroll),
         Some(Overlay::FilterDetails { filter, scroll }) => {
             draw_filter_details(frame, filter, keybindings, scroll)
         }
@@ -1226,7 +1230,7 @@ fn draw_help(frame: &mut Frame<'_>, keys: &KeyBindings, config_path: &str, scrol
     );
 }
 
-fn draw_details(frame: &mut Frame<'_>, task: &Task, scroll: &mut usize) {
+fn draw_details(frame: &mut Frame<'_>, task: &Task, project: &str, scroll: &mut usize) {
     let area = centered(frame.area(), 72, 18, 94, 82);
     let due = task
         .due
@@ -1247,6 +1251,10 @@ fn draw_details(frame: &mut Frame<'_>, task: &Task, scroll: &mut usize) {
         ),
         Line::raw(task.content.clone()),
         Line::raw(""),
+        Line::from(vec![
+            Span::styled("Project: ", Style::default().fg(MUTED)),
+            Span::raw(project.to_owned()),
+        ]),
         Line::from(vec![
             Span::styled("Due: ", Style::default().fg(MUTED)),
             Span::raw(due.to_owned()),
@@ -2062,6 +2070,37 @@ mod tests {
     }
 
     #[test]
+    fn task_details_show_the_project_above_the_due_value() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(60, 14)).unwrap();
+        let mut item = task("Weekly planning", &[]);
+        item.due = Some(crate::model::Due {
+            string: Some("tod".into()),
+            ..Default::default()
+        });
+        let mut scroll = 0;
+        terminal
+            .draw(|frame| draw_details(frame, &item, "Week", &mut scroll))
+            .unwrap();
+        let rows = terminal
+            .backend()
+            .buffer()
+            .content()
+            .chunks(60)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect::<Vec<_>>();
+        let project = rows
+            .iter()
+            .position(|row| row.contains("Project: Week"))
+            .expect("details name the project");
+        let due = rows
+            .iter()
+            .position(|row| row.contains("Due: "))
+            .expect("details show the due value");
+        assert!(project < due);
+    }
+
+    #[test]
     fn detail_scrolling_reaches_multiline_description_and_clamps_after_resize() {
         use ratatui::{Terminal, backend::TestBackend};
         let mut terminal = Terminal::new(TestBackend::new(45, 12)).unwrap();
@@ -2072,7 +2111,7 @@ mod tests {
             + "Final description line";
         let mut scroll = usize::MAX;
         terminal
-            .draw(|frame| draw_details(frame, &item, &mut scroll))
+            .draw(|frame| draw_details(frame, &item, "Inbox", &mut scroll))
             .unwrap();
         let screen = terminal
             .backend()
@@ -2087,7 +2126,7 @@ mod tests {
         terminal.backend_mut().resize(120, 40);
         terminal.autoresize().unwrap();
         terminal
-            .draw(|frame| draw_details(frame, &item, &mut scroll))
+            .draw(|frame| draw_details(frame, &item, "Inbox", &mut scroll))
             .unwrap();
         assert_eq!(scroll, 0);
     }

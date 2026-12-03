@@ -24,7 +24,7 @@ use crate::{
     editor::{EditorCursorShape, EditorOptions, EditorPurpose, EditorResult, EmbeddedEditor},
     keymap::{Action, KeyBindings},
     model::{Filter, NavId, NavRow, Project, Task, TaskTitle},
-    store::{OUTBOX_PAGE_SIZE, OutboxPage, Store, TaskViewPreferences},
+    store::{OUTBOX_PAGE_SIZE, OutboxPage, Store, TaskViewPreferences, UNKNOWN_PROJECT},
     sync::{SyncEvent, SyncFailureKind, SyncManager},
 };
 
@@ -70,7 +70,10 @@ pub enum Overlay {
         scroll: usize,
     },
     Details {
-        task: Task,
+        // Boxed: `Task` is by far the largest overlay payload.
+        task: Box<Task>,
+        /// Resolved when the dialog opens: rendering reads no storage.
+        project: String,
         scroll: usize,
     },
     FilterDetails {
@@ -728,7 +731,7 @@ impl App {
             Action::FocusNavigation => self.focus = Focus::Navigation,
             Action::FocusTasks => self.enter_tasks()?,
             Action::Confirm if self.focus == Focus::Navigation => self.enter_tasks()?,
-            Action::Confirm => self.open_details(),
+            Action::Confirm => self.open_details()?,
             Action::Down => self.move_down()?,
             Action::Up => self.move_up()?,
             Action::DownFive => self.move_down_by(5)?,
@@ -1012,10 +1015,14 @@ impl App {
                     }
                 } else if self.keybindings.matches(Action::Confirm, key) {
                     let matches = search.matches(tasks, query);
-                    if let Some(task) =
-                        highlighted(tasks, matches, *cursor).map(|item| item.task.clone())
+                    if let Some((task, project)) = highlighted(tasks, matches, *cursor)
+                        .map(|item| (item.task.clone(), item.project_name.clone()))
                     {
-                        self.overlay = Some(Overlay::Details { task, scroll: 0 });
+                        self.overlay = Some(Overlay::Details {
+                            task: Box::new(task),
+                            project,
+                            scroll: 0,
+                        });
                     } else {
                         self.status = "No task matches that search".into();
                     }
@@ -1497,10 +1504,24 @@ impl App {
         Ok(())
     }
 
-    fn open_details(&mut self) {
+    fn open_details(&mut self) -> Result<()> {
         if let Some(task) = self.selected_task().cloned() {
-            self.overlay = Some(Overlay::Details { task, scroll: 0 });
+            let project = self.project_name_of(&task)?;
+            self.overlay = Some(Overlay::Details {
+                task: Box::new(task),
+                project,
+                scroll: 0,
+            });
         }
+        Ok(())
+    }
+
+    /// The name of the project holding `task`, for the details dialog.
+    fn project_name_of(&self, task: &Task) -> Result<String> {
+        Ok(self
+            .store
+            .project(&task.project_id)?
+            .map_or_else(|| UNKNOWN_PROJECT.to_owned(), |project| project.name))
     }
 
     fn copy_selected_title(&mut self) -> Result<()> {
@@ -4041,6 +4062,61 @@ mod tests {
     }
 
     #[test]
+    fn task_details_name_the_project_from_the_list_and_from_search() {
+        let (_dir, mut app) = draft_test_app();
+        app.store
+            .merge_remote(
+                &serde_json::from_value::<Vec<crate::model::RemoteProject>>(serde_json::json!([
+                    {"id":"week","name":"Week","child_order":1}
+                ]))
+                .unwrap(),
+                &serde_json::from_value::<Vec<crate::model::RemoteTask>>(serde_json::json!([
+                    {"id":"planning","project_id":"week","content":"Weekly planning","child_order":0}
+                ]))
+                .unwrap(),
+                &[],
+                &[],
+            )
+            .unwrap();
+        app.refresh_nav().unwrap();
+        let week = app
+            .nav_rows
+            .iter()
+            .position(
+                |row| matches!(row, NavRow::Item { id: NavId::Project(id), .. } if id == "week"),
+            )
+            .unwrap();
+        app.select_nav(week);
+        app.force_tasks().unwrap();
+
+        app.open_details().unwrap();
+        assert!(matches!(
+            app.overlay.as_ref(),
+            Some(Overlay::Details { task, project, .. })
+                if task.id == "planning" && project == "Week"
+        ));
+
+        // Search opens details for a task outside the current view, which must
+        // still name that task's own project.
+        app.overlay = None;
+        app.select_nav(0);
+        app.force_tasks().unwrap();
+        app.handle_key(KeyEvent::new(KeyCode::Char('f'), KeyModifiers::NONE))
+            .unwrap();
+        for character in "planning".chars() {
+            app.handle_key(KeyEvent::new(KeyCode::Char(character), KeyModifiers::NONE))
+                .unwrap();
+        }
+        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
+        assert!(matches!(
+            app.overlay.as_ref(),
+            Some(Overlay::Details { task, project, .. })
+                if task.id == "planning" && project == "Week"
+        ));
+    }
+
+    #[test]
     fn task_details_can_open_the_due_date_editor() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("todoist-tui.db")).unwrap();
@@ -4055,7 +4131,12 @@ mod tests {
             dir.path().join("config.toml"),
         )
         .unwrap();
-        app.overlay = Some(Overlay::Details { task, scroll: 0 });
+        let project = app.project_name_of(&task).unwrap();
+        app.overlay = Some(Overlay::Details {
+            task: Box::new(task),
+            project,
+            scroll: 0,
+        });
 
         app.handle_key(KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE))
             .unwrap();
@@ -4554,8 +4635,11 @@ mod tests {
     }
 
     fn show_task_details(app: &mut App, id: &str) {
+        let task = app.store.task(id).unwrap().unwrap();
+        let project = app.project_name_of(&task).unwrap();
         app.overlay = Some(Overlay::Details {
-            task: app.store.task(id).unwrap().unwrap(),
+            task: Box::new(task),
+            project,
             scroll: 0,
         });
     }
@@ -6783,7 +6867,7 @@ mod tests {
     #[test]
     fn assignee_picker_supports_details_selection_mode_cancel_and_debounced_views() {
         let (_dir, mut app) = assignee_test_app();
-        app.open_details();
+        app.open_details().unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE))
             .unwrap();
         app.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
@@ -8049,7 +8133,11 @@ mod tests {
         )
         .unwrap();
         for overlay in [
-            Overlay::Details { task, scroll: 0 },
+            Overlay::Details {
+                task: Box::new(task),
+                project: "Inbox".into(),
+                scroll: 0,
+            },
             Overlay::FilterDetails { filter, scroll: 0 },
             Overlay::ErrorDetails {
                 message: "Error".into(),

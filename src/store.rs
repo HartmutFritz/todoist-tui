@@ -42,6 +42,9 @@ const TASK_COLUMNS_T: &str = "t.id,t.project_id,t.content,t.description,t.labels
                               t.priority,t.child_order,t.checked,t.parent_id,t.assignee_name,\
                               t.section_id,t.responsible_uid";
 
+/// Stands in for a project a task references but the cache no longer holds.
+pub(crate) const UNKNOWN_PROJECT: &str = "Unknown project";
+
 // Shared by claiming and auxiliary yield checks. Rejected operations and their
 // blocked dependants must not prevent unrelated cached views from refreshing.
 const READY_OUTBOX: &str = "o.error IS NULL AND NOT EXISTS (
@@ -739,7 +742,7 @@ impl Store {
         // The project name follows the task columns, so `row_to_task` keeps
         // reading the same positions.
         let sql = format!(
-            "SELECT {TASK_COLUMNS_T},COALESCE(p.name,'Unknown project')
+            "SELECT {TASK_COLUMNS_T},COALESCE(p.name,'{UNKNOWN_PROJECT}')
              FROM tasks t LEFT JOIN projects p ON p.id=t.project_id AND p.deleted=0
              WHERE t.deleted=0 AND t.checked=0
              ORDER BY lower(t.content),t.child_order,t.id"

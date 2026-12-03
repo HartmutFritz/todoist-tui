@@ -150,6 +150,8 @@ application explains that restriction before applying a known unsupported move.
 Help and detail dialogs close with Enter, Esc, or `q`. Tasks that have a
 description show a text indicator (`☰`) on the right; Enter opens the full
 description in a dialog titled **Task**, without shortcut hints in the title.
+The dialog also names the project the task belongs to, which is useful for a
+task opened through search.
 
 Task shortcuts also work in that dialog: `e`, `v`, `@`, `+`, `t`/`T`, `1`–`4`,
 `d`/`D`, `c`, `>`/`<`, and `J`/`K` act on the task whose details are open.
